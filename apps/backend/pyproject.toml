@@ -8,6 +8,7 @@ dependencies = [
     "alembic>=1.18.4",
     "asyncpg>=0.31.0",
     "boto3>=1.43.18",
+    "celery>=5.6.3",
     "fastapi>=0.136.3",
     "faster-whisper>=1.2.1",
     "httpx>=0.28.1",
@@ -17,6 +18,7 @@ dependencies = [
     "langchain-ollama>=1.1.0",
     "langchain-qdrant>=1.1.0",
     "langgraph>=1.2.2",
+    "openai>=2.38.0",
     "pydantic-settings>=2.14.1",
     "python-dotenv>=1.2.2",
     "qdrant-client>=1.18.0",
@@ -44,4 +46,5 @@ pythonpath = ["."]
 markers = [
     "integration: hits external services (YouTube, etc.)",
     "slow: downloads media and runs Whisper transcription",
+    "infra: requires docker-compose.base.yml (Postgres, Redis, Qdrant, MinIO)",
 ]
