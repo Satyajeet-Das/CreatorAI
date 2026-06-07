@@ -32,7 +32,6 @@ from app.ingestion.extracter import extract_transcript
 from app.ingestion.metadata import fetch_metadata
 from app.ingestion.embedder import embed_chunks
 from app.ingestion.uploader import upload_to_qdrant, upload_transcript_to_s3
-from app.core.database import async_session_factory
 from app.core.redis import get_redis
 from app.models.video import Video, VideoMetadataModel
 from app.core.config import settings
@@ -149,8 +148,23 @@ async def _run_ingestion(
 
     # ── Step 6: Postgres ──────────────────────────────────────────
     _publish_progress(session_id, video_label, "database", "running")
-    async with async_session_factory() as db:
+    
+    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+    from sqlalchemy.pool import NullPool
+    
+    engine = create_async_engine(
+        settings.DATABASE_URL,
+        poolclass=NullPool,
+        echo=False,
+    )
+    celery_session_factory = async_sessionmaker(
+        engine, class_=AsyncSession, expire_on_commit=False
+    )
+    
+    async with celery_session_factory() as db:
         await _persist_to_postgres(db, url, video_label, session_id, metadata)
+        
+    await engine.dispose()
     _publish_progress(session_id, video_label, "database", "done")
 
     return {
