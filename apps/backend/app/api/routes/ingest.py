@@ -80,16 +80,22 @@ async def ingestion_status_ws(websocket: WebSocket, session_id: str) -> None:
     """
     await websocket.accept()
     redis = await get_redis()
-    pubsub = redis.pubsub()
-    await pubsub.subscribe(f"ingestion:{session_id}")
 
     try:
-        async for message in pubsub.listen():
-            if message["type"] != "message":
-                continue
-            await websocket.send_text(message["data"].decode())
-    except WebSocketDisconnect:
+        async with redis.pubsub() as pubsub:
+            await pubsub.subscribe(f"ingestion:{session_id}")
+            async for message in pubsub.listen():
+                msg_type = message.get("type")
+                if isinstance(msg_type, bytes):
+                    msg_type = msg_type.decode("utf-8")
+
+                if msg_type != "message":
+                    continue
+
+                data = message.get("data")
+                if isinstance(data, bytes):
+                    data = data.decode("utf-8")
+
+                await websocket.send_text(data)
+    except Exception:
         pass
-    finally:
-        await pubsub.unsubscribe(f"ingestion:{session_id}")
-        await pubsub.close()
