@@ -5,7 +5,9 @@ Pydantic Settings — all config from environment variables.
 """
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from dotenv import load_dotenv
 
+load_dotenv()
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -25,8 +27,8 @@ class Settings(BaseSettings):
     S3_SECRET_KEY: str = "minioadmin"
     S3_BUCKET: str = "video-rag-transcripts"
 
-    # OpenAI
-    OPENAI_API_KEY: str = ""
+    # Groq
+    GROQ_API_KEY: str = ""
 
     # YouTube Data API v3
     YOUTUBE_API_KEY: str = ""
@@ -36,11 +38,11 @@ class Settings(BaseSettings):
 
     # Whisper
     WHISPER_MODEL_SIZE: str = "large-v3"
-    WHISPER_DEVICE: str = "cpu"          # "cuda" for GPU workers
-    WHISPER_COMPUTE_TYPE: str = "int8"   # "float16" on GPU
+    WHISPER_DEVICE: str = "cpu"  # "cuda" for GPU workers
+    WHISPER_COMPUTE_TYPE: str = "int8"  # "float16" on GPU
 
     # Embedding backend
-    EMBEDDING_BACKEND: str = "bge"    # "openai" | "bge"
+    EMBEDDING_BACKEND: str = "bge"  # "bge" (local) - Groq doesn't have embeddings API
 
 
 settings = Settings()
