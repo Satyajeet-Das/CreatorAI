@@ -43,14 +43,14 @@ from qdrant_client.models import (
 )
 
 from app.core.config import settings
+from app.core.embeddings import collection_name, current_model
 from app.core.sparse import idf, token_id
-from app.ingestion.embedder import EmbedBatchResult, dense_vector_size
+from app.ingestion.embedder import EmbedBatchResult
 from app.ingestion.metadata import VideoMetadata
 
 
 VideoLabel = Literal["A", "B"]
 
-COLLECTION_NAME = "video_chunks"
 
 
 async def ensure_collection(client: AsyncQdrantClient) -> None:
@@ -58,12 +58,12 @@ async def ensure_collection(client: AsyncQdrantClient) -> None:
     collections = await client.get_collections()
     names = [c.name for c in collections.collections]
 
-    if COLLECTION_NAME not in names:
+    if collection_name() not in names:
         await client.create_collection(
-            collection_name=COLLECTION_NAME,
+            collection_name=collection_name(),
             vectors_config={
                 "dense": VectorParams(
-                    size=dense_vector_size(),
+                    size=current_model().dims,
                     distance=Distance.COSINE,
                 )
             },
@@ -139,7 +139,7 @@ async def upload_to_qdrant(
     # Upsert in batches of 100
     for i in range(0, len(points), 100):
         await client.upsert(
-            collection_name=COLLECTION_NAME,
+            collection_name=collection_name(),
             points=points[i : i + 100],
             wait=True,
         )

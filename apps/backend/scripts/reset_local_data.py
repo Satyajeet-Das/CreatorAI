@@ -1,5 +1,5 @@
 """
-Delete and recreate all local app data: Postgres tables and the Qdrant collection.
+Delete and recreate all local app data: Postgres tables and Qdrant collections.
 
     python scripts/reset_local_data.py --yes
 
@@ -18,7 +18,8 @@ from qdrant_client import AsyncQdrantClient
 
 from app.core.config import settings
 from app.core.database import engine
-from app.ingestion.uploader import COLLECTION_NAME, ensure_collection
+from app.core.embeddings import MODELS, collection_name
+from app.ingestion.uploader import ensure_collection
 from app.models.memory import MemorySummary  # noqa: F401
 from app.models.session import ChatMessage, ChatSession  # noqa: F401
 from app.models.video import Base
@@ -42,12 +43,13 @@ async def main() -> None:
 
     qdrant = AsyncQdrantClient(url=settings.QDRANT_URL)
     try:
-        if await qdrant.collection_exists(COLLECTION_NAME):
-            await qdrant.delete_collection(COLLECTION_NAME)
+        for model in MODELS.values():
+            if await qdrant.collection_exists(model.collection):
+                await qdrant.delete_collection(model.collection)
         await ensure_collection(qdrant)
     finally:
         await qdrant.close()
-    print(f"Qdrant collection '{COLLECTION_NAME}' recreated.")
+    print(f"Qdrant collection '{collection_name()}' recreated.")
 
 
 if __name__ == "__main__":

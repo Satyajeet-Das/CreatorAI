@@ -11,7 +11,8 @@ from sqlalchemy import select
 
 from app.core.config import settings
 from app.core.database import async_session_factory
-from app.ingestion.uploader import COLLECTION_NAME, upload_to_qdrant, upload_transcript_to_s3
+from app.core.embeddings import collection_name, current_model
+from app.ingestion.uploader import upload_to_qdrant, upload_transcript_to_s3
 from app.models.memory import MemorySummary  # noqa: F401  (registers its table)
 from app.models.session import ChatMessage
 from app.models.video import Video, VideoMetadataModel
@@ -55,7 +56,7 @@ async def test_qdrant_upload(qdrant_collection):
     )
     assert len(point_ids) == 2
 
-    collection = await client.get_collection(COLLECTION_NAME)
+    collection = await client.get_collection(collection_name())
     assert collection.points_count >= 2
 
 
@@ -165,14 +166,11 @@ async def test_youtube_transcript_extract_real(db_tables, ensure_minio_bucket, q
 @pytest.mark.infra
 @pytest.mark.slow
 @pytest.mark.anyio
-async def test_bge_embed_chunks():
-    """Real BGE-M3 embeddings (1024-dim) — matches EMBEDDING_BACKEND=bge."""
-    from app.core.config import settings
-    from app.ingestion.embedder import BGE_DIMS, embed_chunks
-
-    assert settings.EMBEDDING_BACKEND == "bge"
+async def test_embed_chunks_real_model():
+    """Real embeddings from the configured model."""
+    from app.ingestion.embedder import embed_chunks
 
     chunks = sample_extraction_youtube().chunks
     result = await embed_chunks(chunks)
     assert len(result.embedded_chunks) == 2
-    assert len(result.embedded_chunks[0].dense_vector) == BGE_DIMS
+    assert len(result.embedded_chunks[0].dense_vector) == current_model().dims

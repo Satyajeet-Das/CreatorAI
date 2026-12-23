@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from rank_bm25 import BM25Okapi
 
-from app.ingestion.embedder import EmbedBatchResult, EmbeddedChunk, dense_vector_size
+from app.core.embeddings import current_model
+from app.ingestion.embedder import EmbedBatchResult, EmbeddedChunk
 from app.ingestion.extracter import (
     EmptyTranscriptError,
     ExtractionResult,
@@ -51,7 +52,7 @@ def _sample_metadata() -> VideoMetadata:
 def _sample_embed_result(chunks: list[TranscriptChunkRaw]) -> EmbedBatchResult:
     tokenised = [c.text.lower().split() for c in chunks]
     bm25 = BM25Okapi(tokenised)
-    dim = dense_vector_size()
+    dim = current_model().dims
     embedded = [
         EmbeddedChunk(
             chunk=c,

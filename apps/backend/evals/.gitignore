@@ -1,0 +1,4 @@
+# Transcripts are other people's content; recreate with fetch_fixtures.py
+fixtures/
+# Prompts, answers and scores for each run
+runs/

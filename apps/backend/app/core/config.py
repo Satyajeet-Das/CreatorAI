@@ -42,8 +42,8 @@ class Settings(BaseSettings):
     WHISPER_DEVICE: str = "cpu"  # "cuda" for GPU workers
     WHISPER_COMPUTE_TYPE: str = "int8"  # "float16" on GPU
 
-    # Embedding backend
-    EMBEDDING_BACKEND: str = "bge"  # "bge" (local) - Groq doesn't have embeddings API
+    # Local embedding model; see MODELS in core/embeddings.py
+    EMBEDDING_MODEL: str = "BAAI/bge-m3"
 
 
 settings = Settings()
