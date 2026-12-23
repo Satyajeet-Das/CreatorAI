@@ -29,6 +29,7 @@ class Settings(BaseSettings):
 
     # Groq
     GROQ_API_KEY: str = ""
+    GROQ_MODEL: str = "openai/gpt-oss-120b"
 
     # YouTube Data API v3
     YOUTUBE_API_KEY: str = ""

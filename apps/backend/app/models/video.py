@@ -52,15 +52,16 @@ class VideoMetadataModel(Base):
     video_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("videos.id"), nullable=False, unique=True
     )
-    views: Mapped[int] = mapped_column(BigInteger, default=0)
-    likes: Mapped[int] = mapped_column(BigInteger, default=0)
-    comments: Mapped[int] = mapped_column(BigInteger, default=0)
+    # NULL = not reported by the platform
+    views: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    likes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    comments: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     creator: Mapped[str] = mapped_column(Text, nullable=True)
-    follower_count: Mapped[int] = mapped_column(BigInteger, default=0)
+    follower_count: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     hashtags: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
     upload_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     duration_seconds: Mapped[int] = mapped_column(default=0)
-    engagement_rate: Mapped[float] = mapped_column(Float, default=0.0)
+    engagement_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
     thumbnail_url: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     video: Mapped[Video] = relationship("Video", back_populates="metadata_row")

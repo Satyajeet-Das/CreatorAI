@@ -41,10 +41,10 @@ async def classifier_node(state: GraphState) -> dict:
     prompt = _build_prompt(query, history_str)
 
     response = await _client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
+        model=settings.GROQ_MODEL,
         messages=[{"role": "user", "content": prompt}],
         temperature=0,
-        max_tokens=120,
+        max_tokens=1024,  # includes reasoning tokens
     )
 
     raw = response.choices[0].message.content or "{}"

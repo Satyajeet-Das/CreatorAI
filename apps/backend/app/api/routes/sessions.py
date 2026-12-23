@@ -33,14 +33,15 @@ class VideoMetaOut(BaseModel):
     platform: str
     status: str
     creator: str | None
-    follower_count: int
-    views: int
-    likes: int
-    comments: int
+    # null = not reported by the platform
+    follower_count: int | None
+    views: int | None
+    likes: int | None
+    comments: int | None
     hashtags: list[str]
     upload_date: str | None
     duration_seconds: int
-    engagement_rate: float
+    engagement_rate: float | None
     thumbnail_url: str | None
 
 
@@ -106,16 +107,16 @@ async def get_session(session_id: str) -> SessionOut:
                 platform=video.platform,
                 status=video.status,
                 creator=meta.creator if meta else None,
-                follower_count=meta.follower_count if meta else 0,
-                views=meta.views if meta else 0,
-                likes=meta.likes if meta else 0,
-                comments=meta.comments if meta else 0,
+                follower_count=meta.follower_count if meta else None,
+                views=meta.views if meta else None,
+                likes=meta.likes if meta else None,
+                comments=meta.comments if meta else None,
                 hashtags=meta.hashtags if meta else [],
                 upload_date=(
                     str(meta.upload_date) if meta and meta.upload_date else None
                 ),
                 duration_seconds=meta.duration_seconds if meta else 0,
-                engagement_rate=float(meta.engagement_rate) if meta else 0.0,
+                engagement_rate=meta.engagement_rate if meta else None,
                 thumbnail_url=meta.thumbnail_url if meta else None,
             )
         )

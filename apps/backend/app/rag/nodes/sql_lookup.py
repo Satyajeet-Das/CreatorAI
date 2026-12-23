@@ -67,7 +67,7 @@ async def _fetch_both_videos(db: AsyncSession, session_id: str) -> dict:
             "hashtags": meta.hashtags,
             "upload_date": str(meta.upload_date) if meta.upload_date else "",
             "duration_seconds": meta.duration_seconds,
-            "engagement_rate": float(meta.engagement_rate),
+            "engagement_rate": meta.engagement_rate,
             "thumbnail_url": meta.thumbnail_url,
         }
 

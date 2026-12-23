@@ -36,6 +36,7 @@ from app.rag.state import GraphState, RetrievedChunk
 from app.rag.nodes.sql_lookup import _fetch_both_videos
 from app.core.database import async_session_factory
 from app.core.config import settings
+from app.core.sparse import query_sparse_vector
 
 COLLECTION = "video_chunks"
 TOP_K_PER_VIDEO = 5  # chunks per video in context
@@ -64,7 +65,7 @@ async def hybrid_retriever_node(state: GraphState) -> dict:
 
     # Embed query
     dense_vec = await _embed_query(query)
-    sparse_vec = _tokenise_query(query)
+    sparse_vec = query_sparse_vector(query)
 
     qdrant = AsyncQdrantClient(url=settings.QDRANT_URL)
     chunks: list[RetrievedChunk] = []
@@ -77,17 +78,18 @@ async def hybrid_retriever_node(state: GraphState) -> dict:
             ]
         )
 
-        results = await qdrant.query_points(
-            collection_name=COLLECTION,
-            prefetch=[
-                # Dense branch
-                Prefetch(
-                    query=dense_vec,
-                    using="dense",
-                    filter=video_filter,
-                    limit=TOP_K_PER_VIDEO * 3,
-                ),
-                # Sparse branch
+        # Dense branch
+        prefetch = [
+            Prefetch(
+                query=dense_vec,
+                using="dense",
+                filter=video_filter,
+                limit=TOP_K_PER_VIDEO * 3,
+            )
+        ]
+        # Sparse branch — skipped when the query has no word tokens
+        if sparse_vec["indices"]:
+            prefetch.append(
                 Prefetch(
                     query=SparseVector(
                         indices=sparse_vec["indices"],
@@ -96,8 +98,12 @@ async def hybrid_retriever_node(state: GraphState) -> dict:
                     using="sparse",
                     filter=video_filter,
                     limit=TOP_K_PER_VIDEO * 3,
-                ),
-            ],
+                )
+            )
+
+        results = await qdrant.query_points(
+            collection_name=COLLECTION,
+            prefetch=prefetch,
             query=FusionQuery(fusion=Fusion.RRF),
             limit=TOP_K_PER_VIDEO,
             with_payload=True,
@@ -139,24 +145,6 @@ async def _embed_query(query: str) -> list[float]:
     model = _get_bge_model()
     embeddings = model.encode([query], normalize_embeddings=True)
     return embeddings[0].tolist()
-
-
-def _tokenise_query(query: str) -> dict:
-    """
-    Build a sparse vector for the query using the same hash-based
-    token mapping as the ingestion uploader.
-    Each unique token gets weight 1.0 (query-time BM25 is unweighted).
-    """
-    tokens = query.lower().split()
-    token_map: dict[int, float] = {}
-    for token in tokens:
-        idx = hash(token) % 30_000
-        token_map[idx] = 1.0
-
-    return {
-        "indices": list(token_map.keys()),
-        "values": list(token_map.values()),
-    }
 
 
 def _make_citation(label: str, idx: int, start: float, end: float) -> str:

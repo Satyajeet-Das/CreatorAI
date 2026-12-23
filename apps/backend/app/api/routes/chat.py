@@ -14,14 +14,15 @@ Flow:
 SSE event types:
   data: {"type": "token",     "data": "...token..."}
   data: {"type": "citations", "data": [...]}
-  data: {"type": "done",      "data": null}
+  data: {"type": "done",      "data": null}   (sent once the turn is saved)
+  data: {"type": "error",     "data": "..."}  (stream ends; nothing is saved)
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import uuid
-from datetime import datetime
 
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
@@ -36,6 +37,10 @@ from app.memory.compressor import maybe_compress
 from app.core.database import async_session_factory
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+logger = logging.getLogger(__name__)
+
+STREAM_ERROR = "Something went wrong while generating the answer. Please try again."
+SAVE_ERROR = "The answer was generated but could not be saved."
 
 
 # ── Request / response schemas ────────────────────────────────────────────────
@@ -143,7 +148,7 @@ async def chat_sync(body: ChatRequest) -> ChatResponse:
         )
 
     # ── 5. Maybe compress memory ──────────────────────────────────────────
-    await maybe_compress(body.session_id, turn_count)
+    await _compress_safely(body.session_id, turn_count)
 
     return ChatResponse(
         session_id=body.session_id,
@@ -180,8 +185,9 @@ async def _generate_stream(session_id: str, query: str):
     # ── 2. Run LangGraph (memory → classifier → retriever → fusion) ───────
     try:
         final_state: GraphState = await compiled_graph.ainvoke(initial_state)
-    except Exception as exc:
-        yield _sse({"type": "error", "data": str(exc)})
+    except Exception:
+        logger.exception("RAG graph failed for session %s", session_id)
+        yield _sse({"type": "error", "data": STREAM_ERROR})
         return
 
     # ── 3. Stream LLM tokens ──────────────────────────────────────────────
@@ -197,17 +203,36 @@ async def _generate_stream(session_id: str, query: str):
             citations = event["data"]
             yield _sse({"type": "citations", "data": citations})
 
-        elif event["type"] == "done":
-            yield _sse({"type": "done", "data": None})
+        elif event["type"] == "error":
+            logger.error(
+                "Generation failed for session %s: %s", session_id, event["data"]
+            )
+            yield _sse({"type": "error", "data": STREAM_ERROR})
+            return
 
-    # ── 4. Persist to Postgres ────────────────────────────────────────────
-    async with async_session_factory() as db:
-        turn_count = await _persist_turn(
-            db, session_id, query, full_response, citations
-        )
+    # ── 4. Persist to Postgres, then report completion ────────────────────
+    try:
+        async with async_session_factory() as db:
+            turn_count = await _persist_turn(
+                db, session_id, query, full_response, citations
+            )
+    except Exception:
+        logger.exception("Could not save turn for session %s", session_id)
+        yield _sse({"type": "error", "data": SAVE_ERROR})
+        return
+
+    yield _sse({"type": "done", "data": None})
 
     # ── 5. Maybe compress memory ──────────────────────────────────────────
-    await maybe_compress(session_id, turn_count)
+    await _compress_safely(session_id, turn_count)
+
+
+async def _compress_safely(session_id: str, turn_count: int) -> None:
+    """The turn is already saved, so a failed summary must not fail the reply."""
+    try:
+        await maybe_compress(session_id, turn_count)
+    except Exception:
+        logger.exception("Memory compression failed for session %s", session_id)
 
 
 def _sse(payload: dict) -> str:
@@ -238,6 +263,9 @@ async def _persist_turn(
         db.add(ChatSession(id=session_id))
         await db.flush()  # Flush to ensure it's in DB before adding messages
 
+    # clock_timestamp() rather than the now() default: now() is fixed for the
+    # whole transaction, which would leave the two messages in no defined order.
+
     # User message
     db.add(
         ChatMessage(
@@ -246,8 +274,10 @@ async def _persist_turn(
             role="user",
             content=user_query,
             citations=None,
+            created_at=func.clock_timestamp(),
         )
     )
+    await db.flush()
 
     # Assistant message with citations
     db.add(
@@ -257,6 +287,7 @@ async def _persist_turn(
             role="assistant",
             content=assistant_response,
             citations=citations if citations else None,
+            created_at=func.clock_timestamp(),
         )
     )
 
