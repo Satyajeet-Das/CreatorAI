@@ -5,6 +5,12 @@ Run the eval questions through the real pipeline.
     python -m evals.run --name baseline --resume         # continue a stopped run
     python -m evals.run --name bge-m3 --only retrieval   # no LLM calls
 
+If the embedding model and Docker do not fit in memory together, split it up:
+
+    python -m evals.run --name baseline --only router    # Docker not needed
+    python -m evals.vectors --run baseline               # Docker not needed
+    python -m evals.run --name baseline                  # reuses both
+
 Needs Postgres and Qdrant from infra/docker-compose.base.yml.
 Next: python -m evals.judge --run baseline
 """
@@ -15,11 +21,11 @@ import argparse
 import asyncio
 import random
 import sys
-import time
 from unittest.mock import patch
 
 from qdrant_client import AsyncQdrantClient
 
+from app.core import embeddings
 from app.core.config import settings
 from app.core.database import engine
 from app.core.embeddings import embed_query
@@ -28,7 +34,7 @@ from app.rag.graph import compiled_graph
 from app.rag.nodes import classifier, generator, memory_loader
 from app.rag.nodes.hybrid_retriever import search_video
 from app.rag.nodes.timestamp_filter import timestamp_filter_node
-from evals import dataset, store
+from evals import dataset, store, vectors
 from evals.dataset import Case
 from evals.groq_client import RecordingClient
 from evals.seed import seed
@@ -56,9 +62,7 @@ async def retrieval_case(qdrant: AsyncQdrantClient, case: Case) -> dict:
         record["results"]["time_filter"] = _slim(state["retrieved_chunks"])
         return record
 
-    started = time.perf_counter()
     dense = embed_query(case.standalone)
-    record["embed_seconds"] = round(time.perf_counter() - started, 4)
     sparse = query_sparse_vector(case.standalone)
 
     async def search(mode: str, limit: int) -> list[dict]:
@@ -86,8 +90,28 @@ async def retrieval_case(qdrant: AsyncQdrantClient, case: Case) -> dict:
 # ── Full pipeline ────────────────────────────────────────────────────────────
 
 
-async def pipeline_case(client: RecordingClient, case: Case) -> dict:
+async def router_case(client: RecordingClient, case: Case) -> dict:
     client.start_case()
+    record: dict = {"id": case.id, "error": None}
+    with patch.object(classifier, "_client", client):
+        try:
+            record |= await classifier.classifier_node(
+                {
+                    "query": case.question,
+                    "chat_history": [t.model_dump() for t in case.history],
+                }
+            )
+        except Exception as exc:
+            record["error"] = repr(exc)
+            return record
+    record["call"] = client.calls[0]
+    return record
+
+
+async def pipeline_case(
+    client: RecordingClient, case: Case, routed: dict | None = None
+) -> dict:
+    client.start_case(replay=routed["call"] if routed else None)
     history = [t.model_dump() for t in case.history]
 
     async def load_history(*_):
@@ -129,6 +153,7 @@ async def pipeline_case(client: RecordingClient, case: Case) -> dict:
         context=state["assembled_context"],
         chunks=_slim(state["cited_chunks"]),
         calls=client.calls,
+        embedding_model=settings.EMBEDDING_MODEL,
     )
     return record
 
@@ -145,7 +170,7 @@ async def main(args: argparse.Namespace) -> None:
     if args.limit:
         cases = cases[: args.limit]
 
-    file = "retrieval" if args.only == "retrieval" else "answers"
+    file = args.only or "answers"
     done = store.read(args.name, file)
     if done and not args.resume:
         sys.exit(f"Run '{args.name}' already has results. Use --resume or a new name.")
@@ -154,7 +179,9 @@ async def main(args: argparse.Namespace) -> None:
         print("Nothing left to run.")
         return
 
-    await seed({c.pair for c in todo})
+    if file != "router":
+        await seed({c.pair for c in todo})
+    routed = store.read(args.name, "router")
 
     qdrant = AsyncQdrantClient(url=settings.QDRANT_URL)
     client = RecordingClient(classifier._client)
@@ -163,8 +190,10 @@ async def main(args: argparse.Namespace) -> None:
         for i, case in enumerate(todo, start=1):
             if file == "retrieval":
                 record = await retrieval_case(qdrant, case)
+            elif file == "router":
+                record = await router_case(client, case)
             else:
-                record = await pipeline_case(client, case)
+                record = await pipeline_case(client, case, routed.get(case.id))
             if client.daily_limit_hit:
                 sys.exit("Groq daily limit reached. Continue later with --resume.")
             if record.get("error"):
@@ -184,8 +213,9 @@ async def main(args: argparse.Namespace) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--name", required=True, help="folder under evals/runs/")
-    parser.add_argument("--only", choices=["retrieval"])
+    parser.add_argument("--only", choices=["retrieval", "router"])
     parser.add_argument("--split", choices=["dev", "test"])
     parser.add_argument("--limit", type=int, help="first N questions, for a quick check")
     parser.add_argument("--resume", action="store_true")
-    asyncio.run(main(parser.parse_args()))
+    with patch.object(embeddings, "_encode", vectors.cached_encode):
+        asyncio.run(main(parser.parse_args()))

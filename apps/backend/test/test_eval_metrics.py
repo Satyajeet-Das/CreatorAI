@@ -65,6 +65,10 @@ def test_values_accept_alternatives_and_partial_credit():
     assert metrics.values_correct("A 1.1897% vs B 6.6776%", values) == 1
 
 
+def test_values_accept_no_break_hyphens_in_dates():
+    assert metrics.values_correct("Uploaded 2016\u201104\u201106.", [["2016-04-06"]]) == 1
+
+
 def test_citation_markers():
     answer = (
         "a «Video A | Chunk 5 | 1:40–2:05» b «Video A | Chunk\u202f1» "

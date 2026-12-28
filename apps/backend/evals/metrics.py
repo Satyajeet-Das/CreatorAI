@@ -44,8 +44,9 @@ def reciprocal_rank(chunks: list[dict], evidence: list[Evidence]) -> float:
 
 
 def normalise(text: str) -> str:
-    """Folds unicode variants and removes thousands separators."""
+    """Folds unicode variants and dashes, and removes thousands separators."""
     text = unicodedata.normalize("NFKC", text).lower()
+    text = re.sub(r"[\u2010-\u2015\u2212]", "-", text)
     text = re.sub(r"(?<=\d)[,\s](?=\d{3}(?!\d))", "", text)
     return re.sub(r"\s+", " ", text)
 

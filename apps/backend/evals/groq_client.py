@@ -16,12 +16,26 @@ class RecordingClient:
         self._client = client
         self.calls: list[dict] = []
         self.daily_limit_hit = False
+        self._replay: dict | None = None
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
-    def start_case(self) -> None:
+    def start_case(self, replay: dict | None = None) -> None:
+        """replay: an earlier call to reuse if exactly the same one is made."""
         self.calls = []
+        self._replay = replay
 
     async def _create(self, **kwargs):
+        saved = self._replay
+        if (
+            saved
+            and not kwargs.get("stream")
+            and saved["model"] == kwargs["model"]
+            and saved["messages"] == kwargs["messages"]
+        ):
+            self.calls.append(saved)
+            message = SimpleNamespace(content=saved["output"])
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
         while True:
             started = time.perf_counter()  # restarted after a wait
             try:
