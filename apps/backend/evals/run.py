@@ -184,7 +184,8 @@ async def main(args: argparse.Namespace) -> None:
     routed = store.read(args.name, "router")
 
     qdrant = AsyncQdrantClient(url=settings.QDRANT_URL)
-    client = RecordingClient(classifier._client)
+    # No hidden retries: their waits would count as LLM time
+    client = RecordingClient(classifier._client.with_options(max_retries=0))
     failed = 0
     try:
         for i, case in enumerate(todo, start=1):
