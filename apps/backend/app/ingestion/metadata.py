@@ -20,18 +20,27 @@ class VideoMetadata:
     external_id: str
     title: str
     creator: str
-    follower_count: int
-    views: int
-    likes: int
-    comments: int
+    # None = not reported by the platform (different from a real 0)
+    follower_count: int | None
+    views: int | None
+    likes: int | None
+    comments: int | None
     hashtags: list[str]
     upload_date: str        # ISO 8601 date string (YYYY-MM-DD)
     duration_seconds: int
-    engagement_rate: float  # computed: (likes+comments)/views*100
+    engagement_rate: float | None  # (likes+comments)/views*100; None if any is missing
     thumbnail_url: Optional[str] = None
 
 
-def _compute_engagement(likes: int, comments: int, views: int) -> float:
+def _optional_int(value: Any) -> int | None:
+    return None if value is None else int(value)
+
+
+def _compute_engagement(
+    likes: int | None, comments: int | None, views: int | None
+) -> float | None:
+    if likes is None or comments is None or views is None:
+        return None
     if views == 0:
         return 0.0
     return round((likes + comments) / views * 100, 4)
@@ -58,13 +67,9 @@ def _hashtags_from_text(*texts: str) -> list[str]:
 
 
 def _metadata_from_ytdlp(info: dict[str, Any], platform: str, external_id: str) -> VideoMetadata:
-    likes = int(info.get("like_count") or 0)
-    comments = int(info.get("comment_count") or 0)
-    views = info.get("view_count")
-    if views is None:
-        views = likes * 20 if likes else 0
-    else:
-        views = int(views)
+    likes = _optional_int(info.get("like_count"))
+    comments = _optional_int(info.get("comment_count"))
+    views = _optional_int(info.get("view_count"))
 
     description = info.get("description") or ""
     tags = info.get("tags") or []
@@ -83,7 +88,7 @@ def _metadata_from_ytdlp(info: dict[str, Any], platform: str, external_id: str) 
         external_id=external_id,
         title=info.get("title") or description[:80] or "",
         creator=creator,
-        follower_count=int(info.get("channel_follower_count") or 0),
+        follower_count=_optional_int(info.get("channel_follower_count")),
         views=views,
         likes=likes,
         comments=comments,

@@ -13,18 +13,20 @@ Examples routed here:
 
 Strategy:
   - Parse the time reference from the resolved query
-  - Filter Qdrant chunks where start_time <= T for both videos
+  - Filter Qdrant chunks that overlap that time window for both videos
+  - If the query names no recognisable time, fall back to hybrid retrieval
   - Return the matching chunks as RetrievedChunk objects
 
 Why not use semantic search for these?
   Semantic search might return the most "semantically similar" chunk,
   which may not be the one that actually covers the requested timestamp.
-  A hard filter on start_time is precise and cheap.
+  A hard filter on the time window is precise and cheap.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.models import Filter, FieldCondition, MatchValue, Range
@@ -34,68 +36,66 @@ from app.core.config import settings
 
 # Also fetch metadata so generator has full context
 from app.rag.nodes.sql_lookup import _fetch_both_videos
+from app.rag.nodes.hybrid_retriever import hybrid_retriever_node
 from app.core.database import async_session_factory
 
 COLLECTION = "video_chunks"
-MAX_CHUNKS_PER_VIDEO = 4
+MAX_CHUNKS_PER_VIDEO = 8
+SCROLL_PAGE_SIZE = 256
+
+POINT_MARGIN_SECONDS = 10.0  # context either side of "at 2:30"
+INTRO_SECONDS = 15.0
+OUTRO_SECONDS = 30.0
+
+
+@dataclass(frozen=True)
+class TimeWindow:
+    """
+    A time range in seconds. With from_end=True, `end` is unused and `start`
+    counts back from the end of the video ("last 30 seconds").
+    """
+
+    start: float
+    end: float = 0.0
+    from_end: bool = False
 
 
 async def timestamp_filter_node(state: GraphState) -> dict:
     """
-    Filters chunks by timestamp for both videos.
+    Fetches the chunks covering the requested time in both videos.
     Returns: { retrieved_chunks, metadata_context }
     """
     session_id = state["session_id"]
-    resolved_query = state["resolved_query"]
 
-    cutoff = _parse_time_reference(resolved_query)
+    window = _parse_time_window(state["resolved_query"])
+    if window is None:
+        return await hybrid_retriever_node(state)
+
+    # Metadata first: "last N seconds" depends on the video's duration
+    async with async_session_factory() as db:
+        meta = await _fetch_both_videos(db, session_id)
 
     qdrant = AsyncQdrantClient(url=settings.QDRANT_URL)
     chunks: list[RetrievedChunk] = []
-
-    for label in ("A", "B"):
-        results = await qdrant.scroll(
-            collection_name=COLLECTION,
-            scroll_filter=Filter(
-                must=[
-                    FieldCondition(
-                        key="session_id",
-                        match=MatchValue(value=session_id),
-                    ),
-                    FieldCondition(
-                        key="video_id",
-                        match=MatchValue(value=label),
-                    ),
-                    FieldCondition(
-                        key="start_time",
-                        range=Range(lte=cutoff),
-                    ),
-                ]
-            ),
-            limit=MAX_CHUNKS_PER_VIDEO,
-            with_payload=True,
-            with_vectors=False,
-        )
-        for point, _ in zip(results[0], range(MAX_CHUNKS_PER_VIDEO)):
-            payload = point.payload or {}
-            start = float(payload.get("start_time", 0))
-            end = float(payload.get("end_time", 0))
-            chunks.append(RetrievedChunk(
-                point_id=str(point.id),
-                video_id=label,
-                chunk_index=int(payload.get("chunk_index", 0)),
-                start_time=start,
-                end_time=end,
-                text=payload.get("text", ""),
-                score=1.0,    # no ranking for exact filter
-                citation_label=_make_citation(label, payload),
-            ))
-
-    await qdrant.close()
-
-    # Also load metadata for the generator
-    async with async_session_factory() as db:
-        meta = await _fetch_both_videos(db, session_id)
+    try:
+        for label in ("A", "B"):
+            duration = (meta.get(label) or {}).get("duration_seconds") or 0
+            payloads = await _fetch_window(
+                qdrant, session_id, label, window, float(duration)
+            )
+            for point_id, payload in payloads:
+                chunks.append(RetrievedChunk(
+                    point_id=point_id,
+                    video_id=label,
+                    chunk_index=int(payload.get("chunk_index", 0)),
+                    start_time=float(payload.get("start_time", 0)),
+                    end_time=float(payload.get("end_time", 0)),
+                    text=payload.get("text", ""),
+                    score=1.0,    # no ranking for exact filter
+                    citation_label=_make_citation(label, payload),
+                ))
+    finally:
+        await qdrant.close()
 
     return {
         "retrieved_chunks": chunks,
@@ -103,40 +103,125 @@ async def timestamp_filter_node(state: GraphState) -> dict:
     }
 
 
-def _parse_time_reference(query: str) -> float:
+async def _fetch_window(
+    qdrant: AsyncQdrantClient,
+    session_id: str,
+    label: str,
+    window: TimeWindow,
+    duration: float,
+) -> list[tuple[str, dict]]:
+    """Returns (point_id, payload) for chunks overlapping the window, in time order."""
+    video = [
+        FieldCondition(key="session_id", match=MatchValue(value=session_id)),
+        FieldCondition(key="video_id", match=MatchValue(value=label)),
+    ]
+
+    if window.from_end:
+        if duration <= 0:
+            every_chunk = await _scroll_all(qdrant, video)
+            duration = max((float(p["end_time"]) for _, p in every_chunk), default=0.0)
+        start, end = max(0.0, duration - window.start), None
+    else:
+        start, end = window.start, window.end
+
+    overlap = [FieldCondition(key="end_time", range=Range(gt=start))]
+    if end is not None:
+        overlap.append(FieldCondition(key="start_time", range=Range(lt=end)))
+
+    # Scroll order follows random point IDs, so sort before applying the cap
+    found = await _scroll_all(qdrant, video + overlap)
+    found.sort(key=lambda item: float(item[1].get("start_time", 0)))
+    if window.from_end:
+        return found[-MAX_CHUNKS_PER_VIDEO:]
+    return found[:MAX_CHUNKS_PER_VIDEO]
+
+
+async def _scroll_all(
+    qdrant: AsyncQdrantClient, conditions: list[FieldCondition]
+) -> list[tuple[str, dict]]:
+    found: list[tuple[str, dict]] = []
+    offset = None
+    while True:
+        points, offset = await qdrant.scroll(
+            collection_name=COLLECTION,
+            scroll_filter=Filter(must=conditions),
+            limit=SCROLL_PAGE_SIZE,
+            offset=offset,
+            with_payload=True,
+            with_vectors=False,
+        )
+        found.extend((str(p.id), p.payload or {}) for p in points)
+        if offset is None:
+            return found
+
+
+# ── Time parsing ─────────────────────────────────────────────────────────────
+
+_CLOCK = r"(?:\d+:)?\d{1,2}:\d{2}"
+_AMOUNT = r"(\d+(?:\.\d+)?)[\s-]*(seconds?|secs?|s|minutes?|mins?|m)\b"
+
+
+def _clock_seconds(text: str) -> float:
+    """"2:30" → 150, "1:02:30" → 3750"""
+    total = 0
+    for part in text.split(":"):
+        total = total * 60 + int(part)
+    return float(total)
+
+
+def _amount_seconds(number: str, unit: str) -> float:
+    return float(number) * (60 if unit.startswith("m") else 1)
+
+
+def _around(seconds: float) -> TimeWindow:
+    return TimeWindow(
+        max(0.0, seconds - POINT_MARGIN_SECONDS), seconds + POINT_MARGIN_SECONDS
+    )
+
+
+def _parse_time_window(query: str) -> TimeWindow | None:
     """
-    Extracts a time boundary from natural language.
+    Extracts a time window from natural language, or None if there isn't one.
 
-    Examples:
-      "first 5 seconds"  → 5.0
-      "first 10 seconds" → 10.0
-      "at 2:30"          → 150.0
-      "intro"            → 15.0  (default for vague intro references)
-      "opening"          → 15.0
+      "between 1:00 and 2:00"  → 60–120
+      "first 5 seconds"        → 0–5
+      "last 20 seconds"        → final 20 s
+      "at 2:30"                → 140–160
+      "the 2-minute mark"      → 110–130
+      "intro" / "hook"         → 0–15
+      "outro" / "ending"       → final 30 s
     """
-    query_lower = query.lower()
+    q = query.lower()
 
-    # "first N seconds"
-    m = re.search(r"first\s+(\d+)\s+sec", query_lower)
+    m = re.search(rf"({_CLOCK})\s*(?:-|–|—|to|and|until)\s*({_CLOCK})", q)
     if m:
-        return float(m.group(1))
+        start, end = sorted((_clock_seconds(m.group(1)), _clock_seconds(m.group(2))))
+        if end > start:
+            return TimeWindow(start, end)
 
-    # "at M:SS" or "at MM:SS"
-    m = re.search(r"at\s+(\d+):(\d{2})", query_lower)
+    m = re.search(rf"\b(first|opening|last|final)\s+{_AMOUNT}", q)
     if m:
-        return float(m.group(1)) * 60 + float(m.group(2))
+        length = _amount_seconds(m.group(2), m.group(3))
+        if m.group(1) in ("last", "final"):
+            return TimeWindow(length, from_end=True)
+        return TimeWindow(0.0, length)
 
-    # "at Ns" (e.g. "at 30s")
-    m = re.search(r"at\s+(\d+)s\b", query_lower)
+    m = re.search(rf"\b{_CLOCK}\b", q)
     if m:
-        return float(m.group(1))
+        return _around(_clock_seconds(m.group(0)))
 
-    # Vague intro references
-    if any(w in query_lower for w in ("intro", "opening", "hook", "start")):
-        return 15.0
+    m = re.search(rf"\b(?:at|around)\s+(?:the\s+)?{_AMOUNT}", q) or re.search(
+        rf"\b{_AMOUNT}\s+mark\b", q
+    )
+    if m:
+        return _around(_amount_seconds(m.group(1), m.group(2)))
 
-    # Default: first 30 seconds
-    return 30.0
+    if re.search(r"\b(outro|ending|end|conclusion)\b", q):
+        return TimeWindow(OUTRO_SECONDS, from_end=True)
+    if re.search(r"\b(intro|introduction|opening|hooks?|start|beginning)\b", q):
+        return TimeWindow(0.0, INTRO_SECONDS)
+
+    return None
 
 
 def _make_citation(label: str, payload: dict) -> str:

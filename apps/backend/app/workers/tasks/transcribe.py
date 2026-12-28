@@ -28,7 +28,7 @@ from celery import Task
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.workers.celery_app import celery_app
-from app.ingestion.extracter import extract_transcript
+from app.ingestion.extracter import EmptyTranscriptError, extract_transcript
 from app.ingestion.metadata import fetch_metadata
 from app.ingestion.embedder import embed_chunks
 from app.ingestion.uploader import upload_to_qdrant, upload_transcript_to_s3
@@ -88,9 +88,20 @@ def ingest_video(
             _run_ingestion(self, url, session_id, video_label)
         )
         return result
+    except EmptyTranscriptError as exc:
+        # Retrying cannot help
+        _publish_progress(session_id, video_label, "ingestion", "error", str(exc))
+        raise
     except Exception as exc:
         _publish_progress(session_id, video_label, "ingestion", "error", str(exc))
         raise self.retry(exc=exc)
+
+
+def _metadata_detail(metadata) -> str:
+    views = "unknown" if metadata.views is None else f"{metadata.views:,}"
+    rate = metadata.engagement_rate
+    engagement = "unknown" if rate is None else f"{rate:.2f}%"
+    return f"{views} views · {engagement} engagement"
 
 
 async def _run_ingestion(
@@ -113,7 +124,7 @@ async def _run_ingestion(
         url, extraction.platform, extraction.video_id_external
     )
     _publish_progress(session_id, video_label, "metadata", "done",
-        f"{metadata.views:,} views · {metadata.engagement_rate:.2f}% engagement"
+        _metadata_detail(metadata)
     )
 
     # ── Step 3: Embeddings ────────────────────────────────────────

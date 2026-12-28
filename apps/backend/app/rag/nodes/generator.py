@@ -38,24 +38,23 @@ async def stream_response(state: GraphState):
                    {"type": "citations", "data": [...]}
                    {"type": "done", "data": null}
     """
-    assembled_context = state.get("assembled_context", "")
     cited_chunks = state.get("cited_chunks", [])
 
     # Build messages for LLM
     system_prompt = _build_system_prompt(cited_chunks)
-    user_message = assembled_context
+    user_message = _build_user_message(state)
 
     # Stream from Groq
     full_response = ""
     try:
         stream = await _client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model=settings.GROQ_MODEL,
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_message},
             ],
             temperature=0.3,
-            max_tokens=1000,
+            max_tokens=2500,  # includes reasoning tokens
             stream=True,
         )
 
@@ -82,6 +81,19 @@ async def stream_response(state: GraphState):
     yield {"type": "done", "data": None}
 
 
+def _build_user_message(state: GraphState) -> str:
+    """Assembled context followed by the question the LLM must answer."""
+    query = state["query"]
+    resolved = state.get("resolved_query") or query
+
+    question = f"[CURRENT QUESTION]\n{query}"
+    if resolved != query:
+        question += f"\nInterpreted as: {resolved}"
+
+    context = state.get("assembled_context", "")
+    return f"{context}\n\n{question}" if context else question
+
+
 def _build_system_prompt(cited_chunks: list) -> str:
     """Build system prompt instructing the LLM on citation format."""
     return """You are a helpful assistant comparing two videos.
@@ -97,14 +109,16 @@ Be concise, informative, and always reference the videos using the provided mark
 def _extract_citations(response: str, cited_chunks: list) -> list[dict]:
     """
     Extract citation markers from response and map to actual chunks.
-    Format: «Video X | Chunk Y»
+    Format: «Video X | Chunk Y», optionally followed by the time range, which
+    is part of the marker in the context: «Video X | Chunk Y | 0:45–1:05»
+    Whitespace is matched loosely: some models emit no-break spaces.
+    Each chunk is returned once, in order of first mention.
     """
-    pattern = r"«(Video [AB]) \| Chunk (\d+)»"
-    matches = re.findall(pattern, response)
+    pattern = r"«\s*Video\s+([AB])\s*\|\s*Chunk\s+(\d+)\s*(?:\|[^»]*)?»"
+    matches = dict.fromkeys(re.findall(pattern, response))
 
     citations = []
-    for video_label, chunk_idx_str in matches:
-        video_id = video_label.replace("Video ", "")
+    for video_id, chunk_idx_str in matches:
         chunk_idx = int(chunk_idx_str)
         for chunk in cited_chunks:
             if (

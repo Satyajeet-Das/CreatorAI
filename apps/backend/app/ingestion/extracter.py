@@ -12,6 +12,7 @@ import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 import yt_dlp
 from faster_whisper import WhisperModel
@@ -19,6 +20,11 @@ from youtube_transcript_api import YouTubeTranscriptApi
 from youtube_transcript_api._errors import TranscriptsDisabled, NoTranscriptFound
 
 from app.core.config import settings
+from app.core.sparse import tokenise
+
+
+class EmptyTranscriptError(ValueError):
+    """The video has no recognisable speech, so there is nothing to index."""
 
 
 @dataclass
@@ -55,7 +61,7 @@ def _get_whisper() -> WhisperModel:
 def _extract_youtube_id(url: str) -> str | None:
     import re
     patterns = [
-        r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})",
+        r"(?:v=|youtu\.be/|/shorts/|/live/|/embed/)([A-Za-z0-9_-]{11})",
     ]
     for p in patterns:
         m = re.search(p, url)
@@ -65,10 +71,21 @@ def _extract_youtube_id(url: str) -> str | None:
 
 
 def _detect_platform(url: str) -> str:
-    if "youtube.com" in url or "youtu.be" in url:
-        return "youtube"
-    if "instagram.com" in url:
-        return "instagram"
+    """
+    Checks the real hostname: the URL is handed to yt-dlp, which would fetch
+    any address, so a "youtube.com" elsewhere in the URL must not pass.
+    """
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+
+    def is_host(domain: str) -> bool:
+        return host == domain or host.endswith(f".{domain}")
+
+    if parsed.scheme in ("http", "https"):
+        if is_host("youtube.com") or is_host("youtu.be"):
+            return "youtube"
+        if is_host("instagram.com"):
+            return "instagram"
     raise ValueError(f"Unsupported platform for URL: {url}")
 
 
@@ -159,7 +176,18 @@ def _fetch_youtube_captions(video_id: str) -> list[dict]:
 
 def extract_transcript(url: str) -> ExtractionResult:
     """
-    Main entry point. Tries caption API first for YouTube,
+    Returns the chunked transcript for a video.
+    Raises EmptyTranscriptError if it contains no words.
+    """
+    result = _extract(url)
+    if not any(tokenise(c.text) for c in result.chunks):
+        raise EmptyTranscriptError("No speech was found in this video.")
+    return result
+
+
+def _extract(url: str) -> ExtractionResult:
+    """
+    Tries caption API first for YouTube,
     falls back to yt-dlp + Whisper for Instagram or unavailable captions.
     """
     platform = _detect_platform(url)

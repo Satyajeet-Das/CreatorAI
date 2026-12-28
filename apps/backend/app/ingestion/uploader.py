@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections import Counter
 from typing import Literal
 
 import boto3
@@ -42,6 +43,7 @@ from qdrant_client.models import (
 )
 
 from app.core.config import settings
+from app.core.sparse import idf, token_id
 from app.ingestion.embedder import EmbedBatchResult, dense_vector_size
 from app.ingestion.metadata import VideoMetadata
 
@@ -87,8 +89,8 @@ async def upload_to_qdrant(
     await ensure_collection(client)
 
     # Build BM25 sparse vectors for each chunk
-    all_texts = [ec.chunk.text.lower().split() for ec in embed_result.embedded_chunks]
     bm25 = embed_result.bm25_index
+    docs_with_token = Counter(t for doc in bm25.doc_freqs for t in doc)
 
     points: list[PointStruct] = []
     point_ids: list[str] = []
@@ -98,15 +100,12 @@ async def upload_to_qdrant(
         point_ids.append(point_id)
 
         # BM25 scores for this chunk's tokens against the whole corpus
-        chunk_tokens = ec.chunk.text.lower().split()
         token_scores_dict = {}
         doc_freq = bm25.doc_freqs[doc_idx]
         doc_len = bm25.doc_len[doc_idx]
-        for t in set(chunk_tokens):
-            tf = doc_freq.get(t, 0)
-            idf = bm25.idf.get(t, 0)
-            score = idf * (tf * (bm25.k1 + 1) / (tf + bm25.k1 * (1 - bm25.b + bm25.b * doc_len / bm25.avgdl)))
-            h = hash(t) % 30000
+        for t, tf in doc_freq.items():
+            score = idf(bm25.corpus_size, docs_with_token[t]) * (tf * (bm25.k1 + 1) / (tf + bm25.k1 * (1 - bm25.b + bm25.b * doc_len / bm25.avgdl)))
+            h = token_id(t)
             token_scores_dict[h] = token_scores_dict.get(h, 0.0) + float(score)
 
         token_ids = list(token_scores_dict.keys())

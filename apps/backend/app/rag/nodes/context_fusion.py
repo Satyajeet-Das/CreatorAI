@@ -49,7 +49,6 @@ def context_fusion_node(state: GraphState) -> dict:
     chunks = state.get("retrieved_chunks", [])
     history = state.get("chat_history", [])
     summary = state.get("memory_summary", "")
-    query = state.get("resolved_query", state.get("query", ""))
 
     parts: list[str] = []
     token_budget = MAX_CONTEXT_TOKENS
@@ -109,6 +108,11 @@ def context_fusion_node(state: GraphState) -> dict:
     }
 
 
+def _format_count(value: int | None) -> str:
+    """None means the platform did not report it, which is not the same as 0."""
+    return f"{value:,}" if value is not None else "unknown"
+
+
 def _format_metadata(metadata: dict) -> str:
     if not metadata:
         return "[METADATA]\nNo metadata available."
@@ -118,7 +122,8 @@ def _format_metadata(metadata: dict) -> str:
         m = metadata.get(label)
         if not m:
             continue
-        er = m.get("engagement_rate", 0)
+        er = m.get("engagement_rate")
+        er_str = f"{er:.4f}%" if er is not None else "unknown"
         dur = m.get("duration_seconds", 0)
         dur_str = f"{dur // 60}m {dur % 60}s" if dur else "unknown"
         hashtags = ", ".join(m.get("hashtags", [])[:10]) or "none"
@@ -126,11 +131,11 @@ def _format_metadata(metadata: dict) -> str:
         lines.append(f"""
 Video {label}:
   Creator:         {m.get("creator", "unknown")}
-  Follower count:  {m.get("follower_count", 0):,}
-  Views:           {m.get("views", 0):,}
-  Likes:           {m.get("likes", 0):,}
-  Comments:        {m.get("comments", 0):,}
-  Engagement rate: {er:.4f}%
+  Follower count:  {_format_count(m.get("follower_count"))}
+  Views:           {_format_count(m.get("views"))}
+  Likes:           {_format_count(m.get("likes"))}
+  Comments:        {_format_count(m.get("comments"))}
+  Engagement rate: {er_str}
   Upload date:     {m.get("upload_date", "unknown")}
   Duration:        {dur_str}
   Hashtags:        {hashtags}

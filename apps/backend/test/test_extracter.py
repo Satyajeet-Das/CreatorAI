@@ -6,6 +6,7 @@ import pytest
 from youtube_transcript_api._errors import NoTranscriptFound
 
 from app.ingestion.extracter import (
+    EmptyTranscriptError,
     ExtractionResult,
     TranscriptChunkRaw,
     _chunk_transcript,
@@ -25,6 +26,11 @@ class TestExtractYouTubeId:
         url = "https://youtu.be/dQw4w9WgXcQ"
         assert _extract_youtube_id(url) == "dQw4w9WgXcQ"
 
+    @pytest.mark.parametrize("kind", ["shorts", "live", "embed"])
+    def test_path_style_urls(self, kind):
+        url = f"https://www.youtube.com/{kind}/dQw4w9WgXcQ?feature=share"
+        assert _extract_youtube_id(url) == "dQw4w9WgXcQ"
+
     def test_invalid_url_returns_none(self):
         assert _extract_youtube_id("https://example.com/video") is None
 
@@ -42,6 +48,20 @@ class TestDetectPlatform:
     def test_unsupported_raises(self):
         with pytest.raises(ValueError, match="Unsupported platform"):
             _detect_platform("https://vimeo.com/123")
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://169.254.169.254/?x=youtube.com",
+            "https://youtube.com.evil.example/watch?v=abc",
+            "https://notyoutube.com/watch?v=abc",
+            "https://youtube.com@evil.example/",
+            "file://youtube.com/etc/passwd",
+        ],
+    )
+    def test_lookalike_hosts_raise(self, url):
+        with pytest.raises(ValueError, match="Unsupported platform"):
+            _detect_platform(url)
 
 
 class TestExtractInstagramId:
@@ -126,6 +146,13 @@ class TestExtractTranscript:
         assert result.platform == "youtube"
         assert result.raw_text == "Whisper transcript"
         assert result.chunks[0].text == "Whisper transcript"
+
+    @pytest.mark.parametrize("captions", [[], [{"text": "♪♪", "start": 0.0, "duration": 1.0}]])
+    @patch("app.ingestion.extracter._fetch_youtube_captions")
+    def test_transcript_without_words_raises(self, mock_fetch_captions, captions):
+        mock_fetch_captions.return_value = captions
+        with pytest.raises(EmptyTranscriptError):
+            extract_transcript("https://youtu.be/dQw4w9WgXcQ")
 
     @patch("app.ingestion.extracter._transcribe_with_whisper")
     @patch("app.ingestion.extracter._download_audio")

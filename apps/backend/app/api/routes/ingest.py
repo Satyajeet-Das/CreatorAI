@@ -13,8 +13,9 @@ import uuid
 from typing import Literal
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, HttpUrl
+from pydantic import BaseModel, HttpUrl, field_validator
 
+from app.ingestion.extracter import _detect_platform
 from app.workers.tasks.transcribe import ingest_video
 from app.core.redis import get_redis
 
@@ -25,6 +26,12 @@ class IngestRequest(BaseModel):
     url_a: HttpUrl
     url_b: HttpUrl
     session_id: str | None = None   # generated server-side if omitted
+
+    @field_validator("url_a", "url_b")
+    @classmethod
+    def _supported_platform(cls, value: HttpUrl) -> HttpUrl:
+        _detect_platform(str(value))  # ValueError becomes a 422
+        return value
 
 
 class IngestResponse(BaseModel):

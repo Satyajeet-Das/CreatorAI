@@ -20,6 +20,7 @@ import numpy as np
 from rank_bm25 import BM25Okapi
 
 from app.core.config import settings
+from app.core.sparse import tokenise
 from app.ingestion.extracter import TranscriptChunkRaw
 
 EmbeddingBackend = Literal["bge"]
@@ -74,7 +75,7 @@ async def embed_chunks(
     ]
 
     # Build BM25 from tokenised chunk texts
-    tokenised = [c.text.lower().split() for c in chunks]
+    tokenised = [tokenise(c.text) for c in chunks]
     bm25 = BM25Okapi(tokenised)
 
     return EmbedBatchResult(embedded_chunks=embedded, bm25_index=bm25)
