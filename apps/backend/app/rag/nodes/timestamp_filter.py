@@ -33,13 +33,13 @@ from qdrant_client.models import Filter, FieldCondition, MatchValue, Range
 
 from app.rag.state import GraphState, RetrievedChunk
 from app.core.config import settings
+from app.core.embeddings import collection_name
 
 # Also fetch metadata so generator has full context
 from app.rag.nodes.sql_lookup import _fetch_both_videos
 from app.rag.nodes.hybrid_retriever import hybrid_retriever_node
 from app.core.database import async_session_factory
 
-COLLECTION = "video_chunks"
 MAX_CHUNKS_PER_VIDEO = 8
 SCROLL_PAGE_SIZE = 256
 
@@ -143,7 +143,7 @@ async def _scroll_all(
     offset = None
     while True:
         points, offset = await qdrant.scroll(
-            collection_name=COLLECTION,
+            collection_name=collection_name(),
             scroll_filter=Filter(must=conditions),
             limit=SCROLL_PAGE_SIZE,
             offset=offset,

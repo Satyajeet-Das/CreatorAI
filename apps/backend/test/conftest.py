@@ -9,14 +9,13 @@ from qdrant_client import AsyncQdrantClient
 from rank_bm25 import BM25Okapi
 
 from app.core.config import settings
+from app.core.embeddings import collection_name, current_model
 from app.core.sparse import tokenise
 
-from app.ingestion.embedder import EmbedBatchResult, EmbeddedChunk, dense_vector_size
+from app.ingestion.embedder import EmbedBatchResult, EmbeddedChunk
 from app.ingestion.extracter import ExtractionResult, TranscriptChunkRaw
 from app.ingestion.metadata import VideoMetadata
 
-# Use BGE for tests unless overridden (no OpenAI key required)
-os.environ.setdefault("EMBEDDING_BACKEND", "bge")
 os.environ.setdefault("WHISPER_MODEL_SIZE", "tiny")
 os.environ.setdefault("WHISPER_DEVICE", "cpu")
 os.environ.setdefault("WHISPER_COMPUTE_TYPE", "int8")
@@ -54,7 +53,7 @@ def sample_metadata() -> VideoMetadata:
 
 
 def embed_result(chunks: list[TranscriptChunkRaw]) -> EmbedBatchResult:
-    dim = dense_vector_size()
+    dim = current_model().dims
     tokenised = [tokenise(c.text) for c in chunks]
     return EmbedBatchResult(
         embedded_chunks=[
@@ -100,11 +99,11 @@ def ensure_minio_bucket():
 @pytest.fixture
 async def qdrant_collection():
     """Drop and recreate Qdrant collection (e.g. after switching embedding backend)."""
-    from app.ingestion.uploader import COLLECTION_NAME, ensure_collection
+    from app.ingestion.uploader import ensure_collection
 
     client = AsyncQdrantClient(url=settings.QDRANT_URL)
     try:
-        await client.delete_collection(COLLECTION_NAME)
+        await client.delete_collection(collection_name())
     except Exception:
         pass
     await ensure_collection(client)

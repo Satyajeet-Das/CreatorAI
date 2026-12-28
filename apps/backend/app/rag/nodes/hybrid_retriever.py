@@ -21,6 +21,8 @@ Flow:
 
 from __future__ import annotations
 
+from typing import Literal
+
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.models import (
     Filter,
@@ -36,23 +38,12 @@ from app.rag.state import GraphState, RetrievedChunk
 from app.rag.nodes.sql_lookup import _fetch_both_videos
 from app.core.database import async_session_factory
 from app.core.config import settings
+from app.core.embeddings import collection_name, embed_query
 from app.core.sparse import query_sparse_vector
 
-COLLECTION = "video_chunks"
 TOP_K_PER_VIDEO = 5  # chunks per video in context
-EMBED_DIMS = 1024  # BGE-M3 embedding dimension
 
-_BGE_MODEL = None
-
-
-def _get_bge_model():
-    """Load BGE-M3 model lazily."""
-    global _BGE_MODEL
-    if _BGE_MODEL is None:
-        from sentence_transformers import SentenceTransformer
-
-        _BGE_MODEL = SentenceTransformer("BAAI/bge-m3")
-    return _BGE_MODEL
+SearchMode = Literal["hybrid", "dense", "sparse"]
 
 
 async def hybrid_retriever_node(state: GraphState) -> dict:
@@ -64,69 +55,16 @@ async def hybrid_retriever_node(state: GraphState) -> dict:
     query = state["resolved_query"]
 
     # Embed query
-    dense_vec = await _embed_query(query)
+    dense_vec = embed_query(query)
     sparse_vec = query_sparse_vector(query)
 
     qdrant = AsyncQdrantClient(url=settings.QDRANT_URL)
     chunks: list[RetrievedChunk] = []
 
     for label in ("A", "B"):
-        video_filter = Filter(
-            must=[
-                FieldCondition(key="session_id", match=MatchValue(value=session_id)),
-                FieldCondition(key="video_id", match=MatchValue(value=label)),
-            ]
+        chunks.extend(
+            await search_video(qdrant, session_id, label, dense_vec, sparse_vec)
         )
-
-        # Dense branch
-        prefetch = [
-            Prefetch(
-                query=dense_vec,
-                using="dense",
-                filter=video_filter,
-                limit=TOP_K_PER_VIDEO * 3,
-            )
-        ]
-        # Sparse branch — skipped when the query has no word tokens
-        if sparse_vec["indices"]:
-            prefetch.append(
-                Prefetch(
-                    query=SparseVector(
-                        indices=sparse_vec["indices"],
-                        values=sparse_vec["values"],
-                    ),
-                    using="sparse",
-                    filter=video_filter,
-                    limit=TOP_K_PER_VIDEO * 3,
-                )
-            )
-
-        results = await qdrant.query_points(
-            collection_name=COLLECTION,
-            prefetch=prefetch,
-            query=FusionQuery(fusion=Fusion.RRF),
-            limit=TOP_K_PER_VIDEO,
-            with_payload=True,
-            with_vectors=False,
-        )
-
-        for point in results.points:
-            payload = point.payload or {}
-            start = float(payload.get("start_time", 0))
-            end = float(payload.get("end_time", 0))
-            idx = int(payload.get("chunk_index", 0))
-            chunks.append(
-                RetrievedChunk(
-                    point_id=str(point.id),
-                    video_id=label,
-                    chunk_index=idx,
-                    start_time=start,
-                    end_time=end,
-                    text=payload.get("text", ""),
-                    score=float(point.score or 0),
-                    citation_label=_make_citation(label, idx, start, end),
-                )
-            )
 
     await qdrant.close()
 
@@ -140,11 +78,75 @@ async def hybrid_retriever_node(state: GraphState) -> dict:
     }
 
 
-async def _embed_query(query: str) -> list[float]:
-    """Embed query using local BGE-M3 model."""
-    model = _get_bge_model()
-    embeddings = model.encode([query], normalize_embeddings=True)
-    return embeddings[0].tolist()
+async def search_video(
+    qdrant: AsyncQdrantClient,
+    session_id: str,
+    label: str,
+    dense_vec: list[float],
+    sparse_vec: dict,
+    *,
+    mode: SearchMode = "hybrid",
+    limit: int = TOP_K_PER_VIDEO,
+) -> list[RetrievedChunk]:
+    """
+    Best chunks for one video, highest score first. The app always uses
+    "hybrid"; the single-branch modes exist so evals can compare them.
+    """
+    video_filter = Filter(
+        must=[
+            FieldCondition(key="session_id", match=MatchValue(value=session_id)),
+            FieldCondition(key="video_id", match=MatchValue(value=label)),
+        ]
+    )
+
+    prefetch = []
+    if mode in ("hybrid", "dense"):
+        prefetch.append(
+            Prefetch(
+                query=dense_vec, using="dense", filter=video_filter, limit=limit * 3
+            )
+        )
+    # Skipped when the query has no word tokens
+    if mode in ("hybrid", "sparse") and sparse_vec["indices"]:
+        prefetch.append(
+            Prefetch(
+                query=SparseVector(**sparse_vec),
+                using="sparse",
+                filter=video_filter,
+                limit=limit * 3,
+            )
+        )
+    if not prefetch:
+        return []
+
+    results = await qdrant.query_points(
+        collection_name=collection_name(),
+        prefetch=prefetch,
+        query=FusionQuery(fusion=Fusion.RRF),
+        limit=limit,
+        with_payload=True,
+        with_vectors=False,
+    )
+
+    chunks: list[RetrievedChunk] = []
+    for point in results.points:
+        payload = point.payload or {}
+        start = float(payload.get("start_time", 0))
+        end = float(payload.get("end_time", 0))
+        idx = int(payload.get("chunk_index", 0))
+        chunks.append(
+            RetrievedChunk(
+                point_id=str(point.id),
+                video_id=label,
+                chunk_index=idx,
+                start_time=start,
+                end_time=end,
+                text=payload.get("text", ""),
+                score=float(point.score or 0),
+                citation_label=_make_citation(label, idx, start, end),
+            )
+        )
+    return chunks
 
 
 def _make_citation(label: str, idx: int, start: float, end: float) -> str:
